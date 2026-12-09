@@ -18,13 +18,13 @@ RESOLUTION_MAP: dict[str, int] = {
 }
 
 PRESET_FILTERS: dict[str, str] = {
-    "hd_sharp": "hqdn3d=1.5:1.5:6:6,unsharp=5:5:0.8:3:3:0.4",
-    "vivid": "hqdn3d=2:1.5:6:4.5,unsharp=5:5:1.0:3:3:0.5,eq=contrast=1.06:saturation=1.12:brightness=0.01",
-    "denoise": "hqdn3d=4:3:6:4.5,unsharp=3:3:0.5",
+    "hd_sharp": "hqdn3d=1.5:1.5:0:0,unsharp=5:5:0.8:3:3:0.4",
+    "vivid": "hqdn3d=2:1.5:0:0,unsharp=5:5:1.0:3:3:0.5,eq=contrast=1.06:saturation=1.12:brightness=0.01",
+    "denoise": "hqdn3d=4:3:0:0,unsharp=3:3:0.5",
 }
 
 MAX_PHOTO_DIMENSION = 8192
-_FFMPEG_THREADS = os.getenv("FFMPEG_THREADS", "2")
+_FFMPEG_THREADS = os.getenv("FFMPEG_THREADS", "1")
 
 SOCIAL_VIDEO_SPECS: dict[str, dict[str, Any]] = {
     "instagram": {
@@ -150,7 +150,7 @@ def enhance_video(
             "-crf",
             "18",
             "-preset",
-            "veryfast",
+            "ultrafast",
             "-tag:v",
             "hvc1",
             "-color_primaries",
@@ -163,7 +163,8 @@ def enhance_video(
             (
                 "hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:"
                 "colormatrix=bt2020nc:master-display=G(13250,34500)B(7500,3000)"
-                "R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400"
+                "R(34000,16000)WP(15635,16450)L(10000000,1):max-cll=1000,400:"
+                "frame-threads=1:pools=1:rc-lookahead=8:ref=1:bframes=1"
             ),
         ]
     else:
@@ -174,6 +175,8 @@ def enhance_video(
             "18",
             "-preset",
             "veryfast",
+            "-x264-params",
+            "rc-lookahead=10:sync-lookahead=0:ref=1:bframes=2:threads=1",
             "-pix_fmt",
             "yuv420p",
         ]
@@ -183,6 +186,8 @@ def enhance_video(
         "-y",
         "-threads",
         _FFMPEG_THREADS,
+        "-filter_threads",
+        "1",
         "-i",
         str(input_path),
         "-map",
@@ -192,6 +197,8 @@ def enhance_video(
         "-vf",
         vf,
         *video_codec_args,
+        "-max_muxing_queue_size",
+        "256",
         "-movflags",
         "+faststart",
         "-c:a",
@@ -289,6 +296,8 @@ def transcode_social_video(
         "-y",
         "-threads",
         _FFMPEG_THREADS,
+        "-filter_threads",
+        "1",
         "-i",
         str(input_path),
         "-map",
@@ -300,7 +309,7 @@ def transcode_social_video(
         "-c:v",
         "libx264",
         "-preset",
-        "medium",
+        "veryfast",
         "-crf",
         spec["crf"],
         "-maxrate",
@@ -320,7 +329,7 @@ def transcode_social_video(
         "-bf",
         "2",
         "-x264-params",
-        "aq-mode=3:aq-strength=0.9:deblock=-1,-1:ref=3",
+        "aq-mode=3:aq-strength=0.9:deblock=-1,-1:ref=2:rc-lookahead=12:sync-lookahead=0:threads=1",
         "-pix_fmt",
         "yuv420p",
         "-color_range",
@@ -331,6 +340,8 @@ def transcode_social_video(
         "bt709",
         "-color_trc",
         "bt709",
+        "-max_muxing_queue_size",
+        "256",
         "-movflags",
         "+faststart",
         "-c:a",

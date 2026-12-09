@@ -1019,6 +1019,16 @@ async function pollJobUntilDone(jobId, onTick) {
     try {
       const res = await fetch(`/api/jobs/${jobId}`, { cache: "no-store" });
       if (!res.ok) {
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          consecutiveFailures += 1;
+          if (consecutiveFailures >= 3) {
+            throw new Error(
+              "Server cloud sempat restart karena ukuran/resolusi video terlalu berat untuk RAM gratis. Coba gunakan 1080p SDR atau video yang lebih pendek."
+            );
+          }
+          await sleepMs(1500);
+          continue;
+        }
         let detail = `Gagal memeriksa status proses (HTTP ${res.status}).`;
         try {
           detail = (await res.json()).detail || detail;
