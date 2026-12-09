@@ -1,0 +1,571 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>PapapMedia — Viewer, Downloader &amp; HD Video</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <path d="M10 9l5 3-5 3V9z" fill="currentColor" stroke="none" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-title">PapapMedia</span>
+          <span id="serverStatus" class="status-inline">
+            <span class="status-dot"></span>
+            <span id="serverStatusText">Memeriksa server...</span>
+          </span>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="openLanModalBtn" type="button" class="btn btn-secondary btn-sm">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="7" y="2" width="10" height="20" rx="2" />
+            <path d="M11 18h2" stroke-linecap="round" />
+          </svg>
+          <span>Buka di HP</span>
+        </button>
+        <button id="openCookieModalBtn" type="button" class="btn btn-secondary btn-sm">
+          <svg class="icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Cookie</span>
+          <span id="cookieBadge" class="cookie-badge hidden">Aktif</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- Mode Switcher -->
+    <nav class="mode-tabs" role="tablist" aria-label="Menu utama PapapMedia">
+      <span id="modeTabSlider" class="mode-tab-slider" aria-hidden="true"></span>
+      <button id="tabDownloaderBtn" type="button" class="mode-tab active" role="tab" aria-selected="true" data-mode="downloader">
+        Downloader
+      </button>
+      <button id="tabEnhanceBtn" type="button" class="mode-tab" role="tab" aria-selected="false" data-mode="enhance">
+        HD-in Video
+      </button>
+      <button id="tabEnhancePhotoBtn" type="button" class="mode-tab" role="tab" aria-selected="false" data-mode="enhance-photo">
+        HD-in Foto
+      </button>
+      <button id="tabSocialTranscodeBtn" type="button" class="mode-tab" role="tab" aria-selected="false" data-mode="social-transcode">
+        Anti-Kompresi Sosmed
+      </button>
+    </nav>
+
+    <!-- PANEL 1: Downloader & File Viewer -->
+    <div id="downloaderModeView" class="mode-view">
+      <section class="panel">
+        <div class="panel-head">
+          <h1>Buka Link Media &amp; File</h1>
+          <p class="muted-text">TeraBox tanpa APK, plus download MP4/MP3 YouTube, TikTok, Instagram, dan Facebook.</p>
+        </div>
+
+        <div class="platform-pills" role="tablist" aria-label="Filter platform">
+          <button type="button" class="pill active" data-platform="all">Otomatis</button>
+          <button type="button" class="pill" data-platform="terabox">TeraBox</button>
+          <button type="button" class="pill" data-platform="youtube">YouTube</button>
+          <button type="button" class="pill" data-platform="tiktok">TikTok</button>
+          <button type="button" class="pill" data-platform="instagram">Instagram</button>
+          <button type="button" class="pill" data-platform="facebook">Facebook</button>
+        </div>
+
+        <form id="analyzeForm" class="url-form" autocomplete="off">
+          <div class="input-wrapper">
+            <span id="detectedPlatformTag" class="detected-tag hidden"></span>
+            <input
+              id="urlInput"
+              type="url"
+              placeholder="Tempel link TeraBox, YouTube, TikTok, Instagram, atau Facebook..."
+              required
+            />
+            <div class="input-tools">
+              <button id="pasteBtn" type="button" class="btn-tool">Tempel</button>
+              <button id="clearBtn" type="button" class="btn-tool hidden">Hapus</button>
+            </div>
+          </div>
+          <button id="analyzeBtn" type="submit" class="btn btn-primary">
+            <span class="btn-label">Buka Link</span>
+            <span class="spinner hidden" aria-hidden="true"></span>
+          </button>
+        </form>
+
+        <div id="platformHint" class="platform-hint">
+          Contoh: <code>https://www.1024terabox.com/s/...</code> atau <code>https://youtu.be/...</code>
+        </div>
+
+        <div id="errorBanner" class="alert alert-error hidden" role="alert"></div>
+      </section>
+
+      <!-- Loading -->
+      <section id="loadingSection" class="panel loading-panel hidden" aria-live="polite">
+        <div class="loading-inner">
+          <div class="spinner-lg"></div>
+          <p id="loadingText">Mengambil informasi tautan...</p>
+        </div>
+      </section>
+
+      <!-- TeraBox Result View -->
+      <section id="teraboxSection" class="panel hidden">
+        <div class="result-header">
+          <div>
+            <span class="tag tag-accent">TeraBox</span>
+            <h2 id="teraboxTitle">TeraBox Share</h2>
+          </div>
+          <a id="teraboxOriginalLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">
+            Buka Tautan Asli
+          </a>
+        </div>
+
+        <div id="teraboxNotice" class="alert alert-warning hidden">
+          <div class="alert-content">
+            <p id="teraboxNoticeText"></p>
+            <button id="noticeCookieBtn" type="button" class="btn btn-secondary btn-sm">
+              Atur Cookie (Opsional)
+            </button>
+          </div>
+        </div>
+
+        <div id="teraboxEmbedWrap" class="embed-box hidden">
+          <div class="embed-header">
+            <strong>Pemutar Web TeraBox (Tanpa APK &amp; Tanpa Cookie)</strong>
+            <button id="toggleEmbedBtn" type="button" class="btn btn-secondary btn-sm">
+              Tampilkan Pemutar
+            </button>
+          </div>
+          <div id="teraboxEmbedBody" class="embed-frame-wrap hidden">
+            <iframe
+              id="teraboxEmbedFrame"
+              src="about:blank"
+              allowfullscreen
+              referrerpolicy="no-referrer"
+              title="Pemutar Web TeraBox"
+            ></iframe>
+          </div>
+        </div>
+
+        <nav id="teraboxBreadcrumbs" class="breadcrumbs" aria-label="Navigasi folder TeraBox"></nav>
+
+        <div id="teraboxGrid" class="terabox-grid"></div>
+        <div id="teraboxEmpty" class="empty-state hidden">
+          <p>Tidak ada file atau folder yang dapat ditampilkan pada direktori ini.</p>
+        </div>
+      </section>
+
+      <!-- YouTube / TikTok / Instagram Result View -->
+      <section id="socialSection" class="panel hidden">
+        <div class="social-layout">
+          <div class="social-media-box">
+            <div class="thumbnail-wrap">
+              <img id="socialThumb" src="" alt="Thumbnail media" />
+              <span id="socialDuration" class="duration-badge">0:00</span>
+            </div>
+            <div id="socialInlinePlayerWrap" class="inline-player-wrap hidden">
+              <video id="socialVideoPlayer" controls playsinline preload="metadata"></video>
+            </div>
+            <button id="toggleSocialPreviewBtn" type="button" class="btn btn-secondary btn-full hidden">
+              Putar Pratinjau
+            </button>
+          </div>
+
+          <div class="social-details">
+            <div class="social-meta-top">
+              <span id="socialPlatformBadge" class="tag">Platform</span>
+              <span id="socialUploader" class="uploader-text"></span>
+            </div>
+            <h2 id="socialTitle">Judul Media</h2>
+
+            <div class="formats-header">
+              <h3>Pilih Format Unduhan</h3>
+              <p class="muted-text">Ketuk kualitas yang diinginkan untuk mulai mengunduh.</p>
+            </div>
+
+            <div id="formatsGrid" class="formats-grid"></div>
+            <div id="downloadFeedback" class="alert alert-info hidden"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- History -->
+      <section id="historySection" class="panel">
+        <div class="section-row">
+          <div>
+            <h3>Riwayat Terakhir</h3>
+            <p class="muted-text">Tersimpan lokal di perangkat ini.</p>
+          </div>
+          <button id="clearHistoryBtn" type="button" class="btn btn-ghost btn-sm">Bersihkan</button>
+        </div>
+        <div id="historyList" class="history-list"></div>
+      </section>
+    </div>
+
+    <!-- PANEL 2: HD-in Video -->
+    <div id="enhanceModeView" class="mode-view hidden">
+      <section class="panel">
+        <div class="panel-head">
+          <h1>HD-in Video</h1>
+          <p class="muted-text">Tingkatkan resolusi (1080p / 2K / 4K), pertajam detail, atau konversi ke HDR10+ 10-bit PQ BT.2020 langsung di server PC.</p>
+        </div>
+
+        <form id="enhanceForm" class="enhance-form">
+          <label id="enhanceDropZone" class="upload-zone" for="enhanceFileInput">
+            <input id="enhanceFileInput" type="file" accept="video/*" class="sr-only" />
+            <div class="upload-zone-inner">
+              <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M12 16V4m0 0l-4 4m4-4l4 4" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke-linecap="round" />
+              </svg>
+              <strong id="enhanceFileTitle">Pilih atau jatuhkan video dari Galeri / PC</strong>
+              <span id="enhanceFileMeta" class="muted-text">Format MP4, MOV, MKV, WebM • Maksimal 500 MB</span>
+            </div>
+          </label>
+
+          <div class="enhance-options">
+            <div class="option-group">
+              <span class="option-label">Target Resolusi</span>
+              <div class="segmented" data-group="resolution">
+                <button type="button" class="seg-btn active" data-value="1080p">1080p HD</button>
+                <button type="button" class="seg-btn" data-value="1440p">1440p 2K</button>
+                <button type="button" class="seg-btn" data-value="2160p">2160p 4K</button>
+              </div>
+            </div>
+
+            <div class="option-group">
+              <span class="option-label">Mode Peningkatan</span>
+              <div class="segmented" data-group="preset">
+                <button type="button" class="seg-btn active" data-value="hd_sharp">Standar HD</button>
+                <button type="button" class="seg-btn" data-value="vivid">Jernih + Warna</button>
+                <button type="button" class="seg-btn" data-value="denoise">Haluskan Noise</button>
+              </div>
+            </div>
+
+            <div class="option-group">
+              <span class="option-label">Frame Rate</span>
+              <div class="segmented" data-group="fps">
+                <button type="button" class="seg-btn active" data-value="original">Ikuti Asli</button>
+                <button type="button" class="seg-btn" data-value="60">60 FPS</button>
+              </div>
+            </div>
+
+            <div class="option-group">
+              <span class="option-label">Dynamic Range</span>
+              <div class="segmented" data-group="hdrMode">
+                <button type="button" class="seg-btn active" data-value="sdr">SDR (8-bit)</button>
+                <button type="button" class="seg-btn" data-value="hdr10plus">HDR10+ (10-bit)</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="enhance-actions">
+            <button id="enhanceSubmitBtn" type="submit" class="btn btn-primary btn-lg-touch" disabled>
+              <span class="btn-label">Proses Jadi HD</span>
+              <span class="spinner hidden" aria-hidden="true"></span>
+            </button>
+            <span id="enhanceStatusText" class="muted-text"></span>
+          </div>
+
+          <div id="enhanceErrorBanner" class="alert alert-error hidden" role="alert"></div>
+        </form>
+      </section>
+
+      <section id="enhanceResultCard" class="panel hidden">
+        <div class="result-header">
+          <div>
+            <span class="tag tag-accent">Selesai</span>
+            <h2 id="enhanceResultName">video_HD.mp4</h2>
+          </div>
+          <a id="enhanceDownloadBtn" href="#" download="video_HD.mp4" class="btn btn-primary">
+            Simpan Video HD
+          </a>
+        </div>
+        <p id="enhanceResultMeta" class="muted-text" style="margin: 8px 0 14px;"></p>
+        <div class="enhance-video-wrap">
+          <video id="enhanceResultVideo" controls playsinline preload="metadata"></video>
+        </div>
+      </section>
+    </div>
+
+    <!-- PANEL 3: HD-in Foto -->
+    <div id="enhancePhotoModeView" class="mode-view hidden">
+      <section class="panel">
+        <div class="panel-head">
+          <h1>HD-in Foto</h1>
+          <p class="muted-text">Tingkatkan resolusi foto hingga 4x (maks. 8192px) dan pertajam detailnya tanpa merusak warna.</p>
+        </div>
+
+        <form id="enhancePhotoForm" class="enhance-form">
+          <label id="enhancePhotoDropZone" class="upload-zone" for="enhancePhotoFileInput">
+            <input id="enhancePhotoFileInput" type="file" accept="image/*" class="sr-only" />
+            <div class="upload-zone-inner">
+              <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <rect x="3" y="4" width="18" height="16" rx="2" />
+                <circle cx="8.5" cy="9.5" r="1.5" />
+                <path d="M21 16l-5-5-4 4-2-2-7 6" stroke-linecap="round" stroke-linejoin="round" />
+              </svg>
+              <strong id="enhancePhotoFileTitle">Pilih atau jatuhkan foto dari Galeri / PC</strong>
+              <span id="enhancePhotoFileMeta" class="muted-text">Format JPG, PNG, WebP • Maksimal 100 MB</span>
+            </div>
+          </label>
+
+          <div class="enhance-options">
+            <div class="option-group">
+              <span class="option-label">Skala Pembesaran</span>
+              <div class="segmented" data-group="photoScale">
+                <button type="button" class="seg-btn active" data-value="2">2x</button>
+                <button type="button" class="seg-btn" data-value="3">3x</button>
+                <button type="button" class="seg-btn" data-value="4">4x</button>
+              </div>
+            </div>
+
+            <div class="option-group">
+              <span class="option-label">Mode Peningkatan</span>
+              <div class="segmented" data-group="photoPreset">
+                <button type="button" class="seg-btn active" data-value="hd_sharp">Standar HD</button>
+                <button type="button" class="seg-btn" data-value="vivid">Jernih + Warna</button>
+                <button type="button" class="seg-btn" data-value="denoise">Haluskan Noise</button>
+              </div>
+            </div>
+
+            <div class="option-group">
+              <span class="option-label">Format Output</span>
+              <div class="segmented" data-group="photoFormat">
+                <button type="button" class="seg-btn active" data-value="png">PNG Lossless</button>
+                <button type="button" class="seg-btn" data-value="jpg">JPG 98%</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="enhance-actions">
+            <button id="enhancePhotoSubmitBtn" type="submit" class="btn btn-primary btn-lg-touch" disabled>
+              <span class="btn-label">Proses Foto HD</span>
+              <span class="spinner hidden" aria-hidden="true"></span>
+            </button>
+            <span id="enhancePhotoStatusText" class="muted-text"></span>
+          </div>
+
+          <div id="enhancePhotoErrorBanner" class="alert alert-error hidden" role="alert"></div>
+        </form>
+      </section>
+
+      <section id="enhancePhotoResultCard" class="panel hidden">
+        <div class="result-header">
+          <div>
+            <span class="tag tag-accent">Selesai</span>
+            <h2 id="enhancePhotoResultName">foto_HD.png</h2>
+          </div>
+          <a id="enhancePhotoDownloadBtn" href="#" download="foto_HD.png" class="btn btn-primary">
+            Simpan Foto HD
+          </a>
+        </div>
+        <p id="enhancePhotoResultMeta" class="muted-text" style="margin: 8px 0 14px;"></p>
+        <div class="enhance-photo-wrap">
+          <img id="enhancePhotoResultImg" src="" alt="Hasil foto HD" />
+        </div>
+      </section>
+    </div>
+
+    <!-- PANEL 4: Anti-Kompresi Sosmed -->
+    <div id="socialTranscodeModeView" class="mode-view hidden">
+      <section class="panel">
+        <div class="panel-head">
+          <h1>Anti-Kompresi Sosmed</h1>
+          <p class="muted-text">Sesuaikan bitrate, warna BT.709, profil H.264, dan resolusi persis agar unggahan tetap tajam dan tidak pecah.</p>
+        </div>
+
+        <form id="socialTranscodeForm" class="enhance-form">
+          <label id="socialTranscodeDropZone" class="upload-zone" for="socialTranscodeFileInput">
+            <input id="socialTranscodeFileInput" type="file" accept="video/*,image/*" class="sr-only" />
+            <div class="upload-zone-inner">
+              <svg class="upload-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M12 16V4m0 0l-4 4m4-4l4 4" stroke-linecap="round" stroke-linejoin="round" />
+                <path d="M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2" stroke-linecap="round" />
+              </svg>
+              <strong id="socialTranscodeFileTitle">Pilih video atau foto dari Galeri / PC</strong>
+              <span id="socialTranscodeFileMeta" class="muted-text">Otomatis mendeteksi Video (maks. 500 MB) atau Foto (maks. 100 MB)</span>
+            </div>
+          </label>
+
+          <div class="option-group">
+            <span class="option-label">Target Platform Upload</span>
+            <div class="segmented segmented-4" data-group="socialPlatform">
+              <button type="button" class="seg-btn active" data-value="instagram">Instagram</button>
+              <button type="button" class="seg-btn" data-value="tiktok">TikTok</button>
+              <button type="button" class="seg-btn" data-value="whatsapp">WhatsApp</button>
+              <button type="button" class="seg-btn" data-value="facebook">Facebook</button>
+            </div>
+          </div>
+
+          <div class="option-group">
+            <span class="option-label">Ketajaman Anti-Blur</span>
+            <div class="segmented" data-group="socialStrength">
+              <button type="button" class="seg-btn active" data-value="balanced">Seimbang</button>
+              <button type="button" class="seg-btn" data-value="sharp">Tajam Maksimal</button>
+            </div>
+          </div>
+
+          <div id="socialSpecSummary" class="spec-box">
+            <strong>Instagram:</strong> Video 1080p • H.264 High CRF 17 • Preset Medium • 30fps • 8 Mbps • BT.709 &nbsp;|&nbsp; Foto maks. 1080px • JPG 95% 4:4:4
+          </div>
+
+          <div class="enhance-actions">
+            <button id="socialTranscodeSubmitBtn" type="submit" class="btn btn-primary btn-lg-touch" disabled>
+              <span class="btn-label">Optimalkan Siap Upload</span>
+              <span class="spinner hidden" aria-hidden="true"></span>
+            </button>
+            <span id="socialTranscodeStatusText" class="muted-text"></span>
+          </div>
+
+          <div id="socialTranscodeErrorBanner" class="alert alert-error hidden" role="alert"></div>
+        </form>
+      </section>
+
+      <section id="socialTranscodeResultCard" class="panel hidden">
+        <div class="result-header">
+          <div>
+            <span class="tag tag-accent">Siap Upload</span>
+            <h2 id="socialTranscodeResultName">media_siap_upload</h2>
+          </div>
+          <a id="socialTranscodeDownloadBtn" href="#" download="media_siap_upload" class="btn btn-primary">
+            Simpan Siap Upload
+          </a>
+        </div>
+        <p id="socialTranscodeResultMeta" class="muted-text" style="margin: 8px 0 14px;"></p>
+        <div class="enhance-video-wrap">
+          <video id="socialTranscodeResultVideo" class="hidden" controls playsinline preload="metadata"></video>
+        </div>
+        <div class="enhance-photo-wrap">
+          <img id="socialTranscodeResultImg" class="hidden" src="" alt="Hasil siap upload sosmed" />
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span class="footer-label">PapapMedia &bull; Dibuat oleh</span>
+      <div class="footer-links">
+        <a
+          href="https://www.instagram.com/katawaredokifabb/"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="footer-link"
+        >
+          IG: @katawaredokifabb
+        </a>
+        <a
+          href="https://www.tiktok.com/@fabbuliciuss"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="footer-link"
+        >
+          TikTok: @fabbuliciuss
+        </a>
+      </div>
+    </div>
+  </footer>
+
+  <!-- File & Media Viewer Modal -->
+  <div id="mediaModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mediaModalTitle">
+    <div class="modal-backdrop" data-close-modal="mediaModal"></div>
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h3 id="mediaModalTitle" class="modal-title-truncate">Pratinjau File</h3>
+        <div class="modal-header-actions">
+          <a id="mediaModalDownloadBtn" href="#" class="btn btn-primary btn-sm">Download</a>
+          <button type="button" class="btn-close" data-close-modal="mediaModal" aria-label="Tutup">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body media-modal-body">
+        <video id="teraboxVideoPlayer" class="hidden" controls autoplay playsinline></video>
+        <audio id="teraboxAudioPlayer" class="hidden" controls autoplay></audio>
+        <img id="teraboxImageViewer" class="hidden" src="" alt="Pratinjau gambar" />
+        <iframe id="teraboxPdfViewer" class="hidden pdf-viewer" title="Pratinjau PDF"></iframe>
+        <pre id="teraboxTextViewer" class="hidden text-viewer"></pre>
+        <div id="teraboxDocFallback" class="hidden doc-fallback">
+          <h4 id="docFallbackTitle">Dokumen</h4>
+          <p id="docFallbackMeta" class="muted-text"></p>
+          <p id="docFallbackNote" class="doc-fallback-note">
+            Jenis file ini tidak dapat dipratinjau langsung di browser. Gunakan tombol <strong>Download</strong> di atas.
+          </p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Buka di HP (LAN) Modal -->
+  <div id="lanModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="lanModalTitle">
+    <div class="modal-backdrop" data-close-modal="lanModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="lanModalTitle">Buka PapapMedia di HP</h3>
+        <button type="button" class="btn-close" data-close-modal="lanModal" aria-label="Tutup">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          Server PapapMedia berjalan di jaringan Wi-Fi lokal Anda. Buka alamat ini di browser HP (Chrome / Safari):
+        </p>
+        <div class="lan-url-box">
+          <code id="lanUrlText">http://127.0.0.1:8000</code>
+          <button id="copyLanUrlBtn" type="button" class="btn btn-primary btn-sm">Salin Link</button>
+        </div>
+        <ol class="cookie-steps">
+          <li>Pastikan HP dan PC/laptop tersambung ke <strong>jaringan Wi-Fi yang sama</strong>.</li>
+          <li>Ketik atau tempel alamat di atas pada browser HP.</li>
+          <li>Jika halaman tidak terbuka di HP, izinkan port <code>8000</code> (TCP) di <strong>Windows Firewall</strong>.</li>
+        </ol>
+      </div>
+    </div>
+  </div>
+
+  <!-- TeraBox Cookie Settings Modal -->
+  <div id="cookieModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="cookieModalTitle">
+    <div class="modal-backdrop" data-close-modal="cookieModal"></div>
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h3 id="cookieModalTitle">Cookie TeraBox (Opsional)</h3>
+        <button type="button" class="btn-close" data-close-modal="cookieModal" aria-label="Tutup">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-desc">
+          Cookie <code>ndus</code> adalah tanda sesi login akun TeraBox Web milik Anda sendiri.
+          Opsional — Anda tetap bisa menonton lewat <strong>Pemutar Web TeraBox</strong> tanpa mengatur cookie.
+        </p>
+
+        <ol class="cookie-steps">
+          <li>Buka <strong>1024terabox.com</strong> di browser lalu login.</li>
+          <li>Buka DevTools (<code>Ctrl+Shift+I</code>) &rarr; <strong>Application</strong> &rarr; <strong>Cookies</strong>.</li>
+          <li>Salin nilai baris <code>ndus</code> dan tempel di bawah.</li>
+        </ol>
+
+        <label class="field-label" for="cookieInput">Nilai Cookie <code>ndus</code></label>
+        <input
+          id="cookieInput"
+          type="password"
+          class="field-input"
+          placeholder="Tempel nilai cookie ndus..."
+          autocomplete="off"
+        />
+
+        <div class="modal-footer">
+          <button id="removeCookieBtn" type="button" class="btn btn-ghost">Hapus</button>
+          <button id="saveCookieBtn" type="button" class="btn btn-primary">Simpan</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: papapmedia
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: TERABOX_NDUS
+        sync: false
