@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import subprocess
 from typing import Any
@@ -23,6 +24,7 @@ PRESET_FILTERS: dict[str, str] = {
 }
 
 MAX_PHOTO_DIMENSION = 8192
+_FFMPEG_THREADS = os.getenv("FFMPEG_THREADS", "2")
 
 SOCIAL_VIDEO_SPECS: dict[str, dict[str, Any]] = {
     "instagram": {
@@ -179,6 +181,8 @@ def enhance_video(
     cmd = [
         ffmpeg_path,
         "-y",
+        "-threads",
+        _FFMPEG_THREADS,
         "-i",
         str(input_path),
         "-map",
@@ -283,6 +287,8 @@ def transcode_social_video(
     cmd = [
         ffmpeg_path,
         "-y",
+        "-threads",
+        _FFMPEG_THREADS,
         "-i",
         str(input_path),
         "-map",

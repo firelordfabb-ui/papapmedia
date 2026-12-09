@@ -7,9 +7,11 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
+import uuid
 
 from dotenv import load_dotenv
-from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -27,8 +29,25 @@ STATIC_DIR = BASE_DIR / "static"
 MAX_ENHANCE_UPLOAD_BYTES = 500 * 1024 * 1024  # 500 MB
 MAX_PHOTO_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB
+CHUNK_UPLOAD_SIZE = 2 * 1024 * 1024  # 2 MB
+UPLOAD_TTL_SECONDS = 1800
 _IMAGE_UPLOAD_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".heic", ".heif", ".tiff"}
 _SOCIAL_PLATFORMS = ("instagram", "tiktok", "whatsapp", "facebook")
+_UPLOADS: dict[str, dict[str, object]] = {}
+
+
+def _cleanup_stale_uploads() -> None:
+    """Remove expired chunked upload sessions and their temporary directories."""
+    now = time.time()
+    expired = [
+        uid
+        for uid, sess in _UPLOADS.items()
+        if now - float(sess["created_at"]) > UPLOAD_TTL_SECONDS
+    ]
+    for uid in expired:
+        sess = _UPLOADS.pop(uid, None)
+        if sess:
+            shutil.rmtree(sess["temp_dir"], ignore_errors=True)
 
 
 async def _save_upload_to_temp(
@@ -76,7 +95,9 @@ app.add_middleware(
         r"10\.\d{1,3}\.\d{1,3}\.\d{1,3}|"
         r"192\.168\.\d{1,3}\.\d{1,3}|"
         r"172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|"
-        r"[a-zA-Z0-9-]+\.hf\.space)(:\d+)?$"
+        r"[a-zA-Z0-9-]+\.hf\.space|"
+        r"[a-zA-Z0-9-]+\.up\.railway\.app|"
+        r"[a-zA-Z0-9-]+\.trycloudflare\.com)(:\d+)?$"
     ),
     allow_credentials=True,
     allow_methods=["*"],
@@ -365,10 +386,299 @@ async def transcode_for_social(
     )
 
 
+class UploadInitRequest(BaseModel):
+    filename: str = Field(..., min_length=1)
+    total_size: int = Field(..., ge=0)
+    content_type: str = Field(default="")
+    kind: str = Field(default="social")
+
+
+class SocialFromUploadRequest(BaseModel):
+    upload_id: str = Field(..., min_length=1)
+    platform: str = Field(default="instagram")
+    strength: str = Field(default="balanced")
+
+
+class EnhanceFromUploadRequest(BaseModel):
+    upload_id: str = Field(..., min_length=1)
+    resolution: str = Field(default="1080p")
+    preset: str = Field(default="hd_sharp")
+    fps: str = Field(default="original")
+    hdr_mode: str = Field(default="sdr")
+
+
 def _spawn_job_task(coro) -> None:
     task = asyncio.create_task(coro)
     _BACKGROUND_TASKS.add(task)
     task.add_done_callback(_BACKGROUND_TASKS.discard)
+
+
+def _validate_social_params(platform: str, strength: str) -> str:
+    target = platform.lower()
+    if target not in _SOCIAL_PLATFORMS:
+        raise HTTPException(
+            status_code=400,
+            detail="Platform sosmed harus instagram, tiktok, whatsapp, atau facebook.",
+        )
+    if strength not in ("balanced", "sharp"):
+        raise HTTPException(status_code=400, detail="Strength harus balanced atau sharp.")
+    return target
+
+
+def _validate_enhance_params(resolution: str, preset: str, fps: str, hdr_mode: str) -> None:
+    if resolution not in enhance_service.RESOLUTION_MAP:
+        raise HTTPException(status_code=400, detail="Resolusi harus 1080p, 1440p, atau 2160p.")
+    if preset not in enhance_service.PRESET_FILTERS:
+        raise HTTPException(status_code=400, detail="Preset harus hd_sharp, vivid, atau denoise.")
+    if fps not in ("original", "60"):
+        raise HTTPException(status_code=400, detail="FPS harus original atau 60.")
+    if hdr_mode not in ("sdr", "hdr10plus"):
+        raise HTTPException(status_code=400, detail="Mode HDR harus sdr atau hdr10plus.")
+
+
+def _enqueue_social_transcode(
+    temp_dir: Path,
+    input_path: Path,
+    stem: str,
+    is_photo: bool,
+    target: str,
+    strength: str,
+) -> JSONResponse:
+    if is_photo:
+        download_name = sanitize_filename(f"{stem}_{target}.jpg", fallback=f"foto_{target}.jpg")
+        output_path = temp_dir / download_name
+        rec = job_manager.create_job(
+            media_type="photo",
+            filename=download_name,
+            content_type="image/jpeg",
+            temp_dir=temp_dir,
+        )
+
+        async def _run_photo() -> None:
+            try:
+                _, out_w, out_h = await asyncio.to_thread(
+                    enhance_service.transcode_social_photo,
+                    input_path,
+                    output_path,
+                    target,
+                    strength,
+                )
+                job_manager.mark_done(
+                    rec.job_id,
+                    file_path=output_path,
+                    dimensions=f"{out_w}x{out_h}",
+                )
+            except Exception as exc:
+                job_manager.mark_error(rec.job_id, f"Gagal transcode foto: {exc}")
+
+        _spawn_job_task(_run_photo())
+    else:
+        download_name = sanitize_filename(f"{stem}_{target}.mp4", fallback=f"video_{target}.mp4")
+        output_path = temp_dir / download_name
+        rec = job_manager.create_job(
+            media_type="video",
+            filename=download_name,
+            content_type="video/mp4",
+            temp_dir=temp_dir,
+        )
+
+        async def _run_video() -> None:
+            try:
+                await asyncio.to_thread(
+                    enhance_service.transcode_social_video,
+                    input_path,
+                    output_path,
+                    target,
+                    strength,
+                )
+                job_manager.mark_done(rec.job_id, file_path=output_path)
+            except Exception as exc:
+                job_manager.mark_error(rec.job_id, f"Gagal transcode video: {exc}")
+
+        _spawn_job_task(_run_video())
+
+    return JSONResponse(
+        status_code=202,
+        content={"job_id": rec.job_id, "media_type": rec.media_type},
+    )
+
+
+def _enqueue_enhance_video(
+    temp_dir: Path,
+    input_path: Path,
+    stem: str,
+    resolution: str,
+    preset: str,
+    fps: str,
+    hdr_mode: str,
+) -> JSONResponse:
+    hdr_suffix = "_HDR10Plus" if hdr_mode == "hdr10plus" else ""
+    download_name = sanitize_filename(
+        f"{stem}_HD_{resolution}{hdr_suffix}.mp4",
+        fallback="video_HD.mp4",
+    )
+    output_path = temp_dir / download_name
+    rec = job_manager.create_job(
+        media_type="video",
+        filename=download_name,
+        content_type="video/mp4",
+        temp_dir=temp_dir,
+    )
+
+    async def _run_enhance() -> None:
+        try:
+            await asyncio.to_thread(
+                enhance_service.enhance_video,
+                input_path,
+                output_path,
+                resolution,
+                preset,
+                fps,
+                hdr_mode,
+            )
+            job_manager.mark_done(rec.job_id, file_path=output_path)
+        except Exception as exc:
+            job_manager.mark_error(rec.job_id, str(exc))
+
+    _spawn_job_task(_run_enhance())
+    return JSONResponse(
+        status_code=202,
+        content={"job_id": rec.job_id, "media_type": rec.media_type},
+    )
+
+
+@app.post("/api/uploads/init")
+async def init_chunked_upload(payload: UploadInitRequest) -> dict[str, object]:
+    """Create a resumable/chunked upload session."""
+    _cleanup_stale_uploads()
+    if payload.total_size <= 0:
+        raise HTTPException(status_code=400, detail="File yang diunggah kosong.")
+
+    content_type = (payload.content_type or "").lower()
+    ext_lower = Path(payload.filename).suffix.lower()
+    is_photo = payload.kind != "enhance" and (
+        content_type.startswith("image/") or ext_lower in _IMAGE_UPLOAD_EXTS
+    )
+    fallback_name = "foto.jpg" if is_photo else "video.mp4"
+    max_bytes = MAX_PHOTO_UPLOAD_BYTES if is_photo else MAX_ENHANCE_UPLOAD_BYTES
+
+    if payload.total_size > max_bytes:
+        max_mb = max_bytes // (1024 * 1024)
+        raise HTTPException(
+            status_code=413,
+            detail=f"Ukuran file melebihi batas maksimal {max_mb} MB.",
+        )
+
+    original_name = sanitize_filename(payload.filename or fallback_name, fallback=fallback_name)
+    stem = Path(original_name).stem or Path(fallback_name).stem
+    ext = Path(original_name).suffix or Path(fallback_name).suffix
+
+    temp_dir = Path(tempfile.mkdtemp(prefix="up_"))
+    input_path = temp_dir / f"input{ext}"
+    input_path.touch()
+
+    upload_id = uuid.uuid4().hex[:16]
+    _UPLOADS[upload_id] = {
+        "temp_dir": temp_dir,
+        "file_path": input_path,
+        "stem": stem,
+        "content_type": content_type,
+        "is_photo": is_photo,
+        "max_bytes": max_bytes,
+        "received_bytes": 0,
+        "next_index": 0,
+        "created_at": time.time(),
+    }
+    return {"upload_id": upload_id, "chunk_size": CHUNK_UPLOAD_SIZE}
+
+
+@app.post("/api/uploads/{upload_id}/chunk")
+async def upload_chunk(
+    upload_id: str,
+    request: Request,
+    index: int = Query(..., ge=0),
+) -> dict[str, object]:
+    """Append a binary chunk to an active upload session (idempotent on duplicate index)."""
+    _cleanup_stale_uploads()
+    session = _UPLOADS.get(upload_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sesi unggahan tidak ditemukan atau sudah kedaluwarsa.")
+
+    next_index = int(session["next_index"])
+    received_bytes = int(session["received_bytes"])
+    if index < next_index:
+        return {"ok": True, "received_bytes": received_bytes, "next_index": next_index}
+    if index > next_index:
+        raise HTTPException(status_code=400, detail="Urutan potongan unggahan tidak valid.")
+
+    chunk = await request.body()
+    if not chunk:
+        raise HTTPException(status_code=400, detail="Potongan unggahan kosong.")
+
+    max_bytes = int(session["max_bytes"])
+    if received_bytes + len(chunk) > max_bytes:
+        max_mb = max_bytes // (1024 * 1024)
+        raise HTTPException(
+            status_code=413,
+            detail=f"Ukuran file melebihi batas maksimal {max_mb} MB.",
+        )
+
+    file_path = Path(session["file_path"])  # type: ignore[arg-type]
+    with file_path.open("ab") as out_fp:
+        out_fp.write(chunk)
+
+    received_bytes += len(chunk)
+    next_index += 1
+    session["received_bytes"] = received_bytes
+    session["next_index"] = next_index
+    return {"ok": True, "received_bytes": received_bytes, "next_index": next_index}
+
+
+@app.post("/api/jobs/transcode-social/from-upload")
+async def start_social_transcode_from_upload(payload: SocialFromUploadRequest) -> JSONResponse:
+    """Start a social anti-compression job from a completed chunked upload."""
+    target = _validate_social_params(payload.platform, payload.strength)
+    session = _UPLOADS.pop(payload.upload_id, None)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sesi unggahan tidak ditemukan atau sudah kedaluwarsa.")
+
+    temp_dir = Path(session["temp_dir"])  # type: ignore[arg-type]
+    if int(session["received_bytes"]) <= 0:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="File yang diunggah kosong.")
+
+    return _enqueue_social_transcode(
+        temp_dir=temp_dir,
+        input_path=Path(session["file_path"]),  # type: ignore[arg-type]
+        stem=str(session["stem"]),
+        is_photo=bool(session["is_photo"]),
+        target=target,
+        strength=payload.strength,
+    )
+
+
+@app.post("/api/jobs/enhance-video/from-upload")
+async def start_enhance_video_from_upload(payload: EnhanceFromUploadRequest) -> JSONResponse:
+    """Start an HD/HDR10+ video enhance job from a completed chunked upload."""
+    _validate_enhance_params(payload.resolution, payload.preset, payload.fps, payload.hdr_mode)
+    session = _UPLOADS.pop(payload.upload_id, None)
+    if not session:
+        raise HTTPException(status_code=404, detail="Sesi unggahan tidak ditemukan atau sudah kedaluwarsa.")
+
+    temp_dir = Path(session["temp_dir"])  # type: ignore[arg-type]
+    if int(session["received_bytes"]) <= 0:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        raise HTTPException(status_code=400, detail="File yang diunggah kosong.")
+
+    return _enqueue_enhance_video(
+        temp_dir=temp_dir,
+        input_path=Path(session["file_path"]),  # type: ignore[arg-type]
+        stem=str(session["stem"]),
+        resolution=payload.resolution,
+        preset=payload.preset,
+        fps=payload.fps,
+        hdr_mode=payload.hdr_mode,
+    )
 
 
 @app.post("/api/jobs/transcode-social")
@@ -378,14 +688,7 @@ async def start_social_transcode_job(
     strength: str = Form(default="balanced"),
 ) -> JSONResponse:
     """Save upload and process social anti-compression transcode in background."""
-    target = platform.lower()
-    if target not in _SOCIAL_PLATFORMS:
-        raise HTTPException(
-            status_code=400,
-            detail="Platform sosmed harus instagram, tiktok, whatsapp, atau facebook.",
-        )
-    if strength not in ("balanced", "sharp"):
-        raise HTTPException(status_code=400, detail="Strength harus balanced atau sharp.")
+    target = _validate_social_params(platform, strength)
 
     content_type = (file.content_type or "").lower()
     ext_lower = Path(file.filename or "").suffix.lower()
@@ -393,75 +696,23 @@ async def start_social_transcode_job(
 
     temp_dir = Path(tempfile.mkdtemp(prefix="job_soc_"))
     try:
-        if is_photo:
-            input_path, stem = await _save_upload_to_temp(
-                file, temp_dir, MAX_PHOTO_UPLOAD_BYTES, "foto.jpg"
-            )
-            download_name = sanitize_filename(f"{stem}_{target}.jpg", fallback=f"foto_{target}.jpg")
-            output_path = temp_dir / download_name
-            rec = job_manager.create_job(
-                media_type="photo",
-                filename=download_name,
-                content_type="image/jpeg",
-                temp_dir=temp_dir,
-            )
-
-            async def _run_photo() -> None:
-                try:
-                    _, out_w, out_h = await asyncio.to_thread(
-                        enhance_service.transcode_social_photo,
-                        input_path,
-                        output_path,
-                        target,
-                        strength,
-                    )
-                    job_manager.mark_done(
-                        rec.job_id,
-                        file_path=output_path,
-                        dimensions=f"{out_w}x{out_h}",
-                    )
-                except Exception as exc:
-                    job_manager.mark_error(rec.job_id, f"Gagal transcode foto: {exc}")
-
-            _spawn_job_task(_run_photo())
-        else:
-            input_path, stem = await _save_upload_to_temp(
-                file, temp_dir, MAX_ENHANCE_UPLOAD_BYTES, "video.mp4"
-            )
-            download_name = sanitize_filename(f"{stem}_{target}.mp4", fallback=f"video_{target}.mp4")
-            output_path = temp_dir / download_name
-            rec = job_manager.create_job(
-                media_type="video",
-                filename=download_name,
-                content_type="video/mp4",
-                temp_dir=temp_dir,
-            )
-
-            async def _run_video() -> None:
-                try:
-                    await asyncio.to_thread(
-                        enhance_service.transcode_social_video,
-                        input_path,
-                        output_path,
-                        target,
-                        strength,
-                    )
-                    job_manager.mark_done(rec.job_id, file_path=output_path)
-                except Exception as exc:
-                    job_manager.mark_error(rec.job_id, f"Gagal transcode video: {exc}")
-
-            _spawn_job_task(_run_video())
+        max_bytes = MAX_PHOTO_UPLOAD_BYTES if is_photo else MAX_ENHANCE_UPLOAD_BYTES
+        fallback = "foto.jpg" if is_photo else "video.mp4"
+        input_path, stem = await _save_upload_to_temp(file, temp_dir, max_bytes, fallback)
+        return _enqueue_social_transcode(
+            temp_dir=temp_dir,
+            input_path=input_path,
+            stem=stem,
+            is_photo=is_photo,
+            target=target,
+            strength=strength,
+        )
     except HTTPException:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
     except Exception as exc:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-    return JSONResponse(
-        status_code=202,
-        content={"job_id": rec.job_id, "media_type": rec.media_type},
-    )
 
 
 @app.post("/api/jobs/enhance-video")
@@ -473,60 +724,28 @@ async def start_enhance_video_job(
     hdr_mode: str = Form(default="sdr"),
 ) -> JSONResponse:
     """Save upload and process HD / HDR10+ video enhancement in background."""
-    if resolution not in enhance_service.RESOLUTION_MAP:
-        raise HTTPException(status_code=400, detail="Resolusi harus 1080p, 1440p, atau 2160p.")
-    if preset not in enhance_service.PRESET_FILTERS:
-        raise HTTPException(status_code=400, detail="Preset harus hd_sharp, vivid, atau denoise.")
-    if fps not in ("original", "60"):
-        raise HTTPException(status_code=400, detail="FPS harus original atau 60.")
-    if hdr_mode not in ("sdr", "hdr10plus"):
-        raise HTTPException(status_code=400, detail="Mode HDR harus sdr atau hdr10plus.")
+    _validate_enhance_params(resolution, preset, fps, hdr_mode)
 
     temp_dir = Path(tempfile.mkdtemp(prefix="job_hd_"))
     try:
         input_path, stem = await _save_upload_to_temp(
             file, temp_dir, MAX_ENHANCE_UPLOAD_BYTES, "video.mp4"
         )
-        hdr_suffix = "_HDR10Plus" if hdr_mode == "hdr10plus" else ""
-        download_name = sanitize_filename(
-            f"{stem}_HD_{resolution}{hdr_suffix}.mp4",
-            fallback="video_HD.mp4",
-        )
-        output_path = temp_dir / download_name
-        rec = job_manager.create_job(
-            media_type="video",
-            filename=download_name,
-            content_type="video/mp4",
+        return _enqueue_enhance_video(
             temp_dir=temp_dir,
+            input_path=input_path,
+            stem=stem,
+            resolution=resolution,
+            preset=preset,
+            fps=fps,
+            hdr_mode=hdr_mode,
         )
-
-        async def _run_enhance() -> None:
-            try:
-                await asyncio.to_thread(
-                    enhance_service.enhance_video,
-                    input_path,
-                    output_path,
-                    resolution,
-                    preset,
-                    fps,
-                    hdr_mode,
-                )
-                job_manager.mark_done(rec.job_id, file_path=output_path)
-            except Exception as exc:
-                job_manager.mark_error(rec.job_id, str(exc))
-
-        _spawn_job_task(_run_enhance())
     except HTTPException:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise
     except Exception as exc:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-    return JSONResponse(
-        status_code=202,
-        content={"job_id": rec.job_id, "media_type": rec.media_type},
-    )
 
 
 @app.get("/api/jobs/{job_id}")

@@ -893,13 +893,117 @@ function uploadFormDataWithProgress(url, formData, onProgress) {
     };
 
     xhr.onerror = () => {
-      reject(new Error("Koneksi terputus saat mengunggah. Pastikan HP dan PC di Wi-Fi yang sama dan server aktif."));
+      reject(new Error("Koneksi internet terputus saat mengunggah. Cek sinyal HP lalu coba lagi."));
     };
     xhr.onabort = () => {
       reject(new Error("Unggahan dibatalkan."));
     };
     xhr.send(formData);
   });
+}
+
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function uploadFileInChunks(file, kind, onProgress) {
+  if (!file || !file.size) {
+    throw new Error("File kosong atau tidak terbaca dari penyimpanan HP.");
+  }
+
+  const initRes = await fetch("/api/uploads/init", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      filename: file.name || "media",
+      total_size: file.size,
+      content_type: file.type || "",
+      kind,
+    }),
+  });
+
+  let initData = {};
+  try {
+    initData = await initRes.json();
+  } catch (_) {}
+  if (!initRes.ok || !initData.upload_id) {
+    throw new Error(initData.detail || `Gagal memulai unggahan (HTTP ${initRes.status}).`);
+  }
+
+  const uploadId = initData.upload_id;
+  const chunkSize = initData.chunk_size || 2 * 1024 * 1024;
+  let offset = 0;
+  let index = 0;
+
+  while (offset < file.size) {
+    const end = Math.min(offset + chunkSize, file.size);
+    const buffer = await file.slice(offset, end).arrayBuffer();
+
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 4; attempt += 1) {
+      try {
+        const res = await fetch(
+          `/api/uploads/${encodeURIComponent(uploadId)}/chunk?index=${index}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/octet-stream" },
+            body: buffer,
+          }
+        );
+        if (res.ok) {
+          lastErr = null;
+          break;
+        }
+        let errData = {};
+        try {
+          errData = await res.json();
+        } catch (_) {}
+        const msg = errData.detail || `Server menolak potongan ke-${index + 1} (HTTP ${res.status}).`;
+        if (res.status < 500) {
+          throw new Error(msg);
+        }
+        lastErr = new Error(msg);
+      } catch (err) {
+        if (err && err.message && err.message.startsWith("Server menolak")) {
+          throw err;
+        }
+        lastErr = new Error(
+          "Koneksi internet terputus saat mengunggah. Cek sinyal HP lalu coba lagi."
+        );
+      }
+      if (attempt < 4) {
+        await sleepMs(600 * attempt);
+      }
+    }
+
+    if (lastErr) {
+      throw lastErr;
+    }
+
+    offset = end;
+    index += 1;
+    if (typeof onProgress === "function") {
+      onProgress(Math.min(100, Math.round((end / file.size) * 100)));
+    }
+  }
+
+  return uploadId;
+}
+
+async function startJobFromUpload(url, payload) {
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  let data = {};
+  try {
+    data = await res.json();
+  } catch (_) {}
+  if (!res.ok) {
+    throw new Error(data.detail || `Gagal memulai proses di server (HTTP ${res.status}).`);
+  }
+  return data;
 }
 
 async function pollJobUntilDone(jobId, onTick) {
@@ -977,18 +1081,19 @@ enhanceForm.addEventListener("submit", async (e) => {
   enhanceStatusText.textContent = "Mengunggah 0%...";
 
   try {
-    const fd = new FormData();
-    fd.append("file", state.enhanceFile);
-    fd.append("resolution", state.enhanceResolution);
-    fd.append("preset", state.enhancePreset);
-    fd.append("fps", state.enhanceFps);
-    fd.append("hdr_mode", state.enhanceHdrMode);
-
-    const startedJob = await uploadFormDataWithProgress("/api/jobs/enhance-video", fd, (pct) => {
+    const uploadId = await uploadFileInChunks(state.enhanceFile, "enhance", (pct) => {
       enhanceStatusText.textContent =
         pct < 100
           ? `Mengunggah ${pct}%...`
           : `Memproses ke ${state.enhanceResolution}${hdrLabel} di server...`;
+    });
+
+    const startedJob = await startJobFromUpload("/api/jobs/enhance-video/from-upload", {
+      upload_id: uploadId,
+      resolution: state.enhanceResolution,
+      preset: state.enhancePreset,
+      fps: state.enhanceFps,
+      hdr_mode: state.enhanceHdrMode,
     });
 
     const jobResult = await pollJobUntilDone(startedJob.job_id, (secs) => {
@@ -1127,16 +1232,17 @@ socialTranscodeForm.addEventListener("submit", async (e) => {
   socialTranscodeStatusText.textContent = "Mengunggah 0%...";
 
   try {
-    const fd = new FormData();
-    fd.append("file", state.socialFile);
-    fd.append("platform", state.socialPlatform);
-    fd.append("strength", state.socialStrength);
-
-    const startedJob = await uploadFormDataWithProgress("/api/jobs/transcode-social", fd, (pct) => {
+    const uploadId = await uploadFileInChunks(state.socialFile, "social", (pct) => {
       socialTranscodeStatusText.textContent =
         pct < 100
           ? `Mengunggah ${pct}%...`
           : `Mengoptimalkan untuk ${state.socialPlatform} di server...`;
+    });
+
+    const startedJob = await startJobFromUpload("/api/jobs/transcode-social/from-upload", {
+      upload_id: uploadId,
+      platform: state.socialPlatform,
+      strength: state.socialStrength,
     });
 
     const jobResult = await pollJobUntilDone(startedJob.job_id, (secs) => {
