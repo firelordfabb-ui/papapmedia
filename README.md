@@ -1,3 +1,12 @@
+---
+title: PapapMedia
+emoji: 🎬
+colorFrom: gray
+colorTo: slate
+sdk: docker
+app_port: 7860
+---
+
 # PapapMedia — TeraBox Viewer, Downloader, HD Media & Anti-Kompresi Sosmed
 
 Aplikasi web lokal untuk membuka/memutar file **TeraBox** tanpa APK, mengunduh video/audio dari **YouTube**, **TikTok**, **Instagram**, dan **Facebook**, meningkatkan kualitas video & foto ke **HD / 2K / 4K**, serta mengoptimalkan media agar tidak rusak terkena kompresi saat diunggah ke media sosial.
