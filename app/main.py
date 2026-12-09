@@ -407,6 +407,13 @@ class EnhanceFromUploadRequest(BaseModel):
     hdr_mode: str = Field(default="sdr")
 
 
+class EnhancePhotoFromUploadRequest(BaseModel):
+    upload_id: str = Field(..., min_length=1)
+    scale: int = Field(default=2)
+    preset: str = Field(default="hd_sharp")
+    output_format: str = Field(default="png")
+
+
 def _spawn_job_task(coro) -> None:
     task = asyncio.create_task(coro)
     _BACKGROUND_TASKS.add(task)
@@ -556,8 +563,9 @@ async def init_chunked_upload(payload: UploadInitRequest) -> dict[str, object]:
 
     content_type = (payload.content_type or "").lower()
     ext_lower = Path(payload.filename).suffix.lower()
-    is_photo = payload.kind != "enhance" and (
-        content_type.startswith("image/") or ext_lower in _IMAGE_UPLOAD_EXTS
+    is_photo = payload.kind == "photo" or (
+        payload.kind != "enhance"
+        and (content_type.startswith("image/") or ext_lower in _IMAGE_UPLOAD_EXTS)
     )
     fallback_name = "foto.jpg" if is_photo else "video.mp4"
     max_bytes = MAX_PHOTO_UPLOAD_BYTES if is_photo else MAX_ENHANCE_UPLOAD_BYTES
@@ -634,11 +642,9 @@ async def upload_chunk(
     return {"ok": True, "received_bytes": received_bytes, "next_index": next_index}
 
 
-@app.post("/api/jobs/transcode-social/from-upload")
-async def start_social_transcode_from_upload(payload: SocialFromUploadRequest) -> JSONResponse:
-    """Start a social anti-compression job from a completed chunked upload."""
-    target = _validate_social_params(payload.platform, payload.strength)
-    session = _UPLOADS.pop(payload.upload_id, None)
+def _pop_completed_upload(upload_id: str) -> dict[str, object]:
+    """Pop and validate a completed chunked upload session."""
+    session = _UPLOADS.pop(upload_id, None)
     if not session:
         raise HTTPException(status_code=404, detail="Sesi unggahan tidak ditemukan atau sudah kedaluwarsa.")
 
@@ -646,9 +652,17 @@ async def start_social_transcode_from_upload(payload: SocialFromUploadRequest) -
     if int(session["received_bytes"]) <= 0:
         shutil.rmtree(temp_dir, ignore_errors=True)
         raise HTTPException(status_code=400, detail="File yang diunggah kosong.")
+    return session
+
+
+@app.post("/api/jobs/transcode-social/from-upload")
+async def start_social_transcode_from_upload(payload: SocialFromUploadRequest) -> JSONResponse:
+    """Start a social anti-compression job from a completed chunked upload."""
+    target = _validate_social_params(payload.platform, payload.strength)
+    session = _pop_completed_upload(payload.upload_id)
 
     return _enqueue_social_transcode(
-        temp_dir=temp_dir,
+        temp_dir=Path(session["temp_dir"]),  # type: ignore[arg-type]
         input_path=Path(session["file_path"]),  # type: ignore[arg-type]
         stem=str(session["stem"]),
         is_photo=bool(session["is_photo"]),
@@ -661,23 +675,67 @@ async def start_social_transcode_from_upload(payload: SocialFromUploadRequest) -
 async def start_enhance_video_from_upload(payload: EnhanceFromUploadRequest) -> JSONResponse:
     """Start an HD/HDR10+ video enhance job from a completed chunked upload."""
     _validate_enhance_params(payload.resolution, payload.preset, payload.fps, payload.hdr_mode)
-    session = _UPLOADS.pop(payload.upload_id, None)
-    if not session:
-        raise HTTPException(status_code=404, detail="Sesi unggahan tidak ditemukan atau sudah kedaluwarsa.")
-
-    temp_dir = Path(session["temp_dir"])  # type: ignore[arg-type]
-    if int(session["received_bytes"]) <= 0:
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        raise HTTPException(status_code=400, detail="File yang diunggah kosong.")
+    session = _pop_completed_upload(payload.upload_id)
 
     return _enqueue_enhance_video(
-        temp_dir=temp_dir,
+        temp_dir=Path(session["temp_dir"]),  # type: ignore[arg-type]
         input_path=Path(session["file_path"]),  # type: ignore[arg-type]
         stem=str(session["stem"]),
         resolution=payload.resolution,
         preset=payload.preset,
         fps=payload.fps,
         hdr_mode=payload.hdr_mode,
+    )
+
+
+@app.post("/api/jobs/enhance-photo/from-upload")
+async def start_enhance_photo_from_upload(payload: EnhancePhotoFromUploadRequest) -> JSONResponse:
+    """Start an HD photo enhance job from a completed chunked upload."""
+    if payload.scale not in (2, 3, 4):
+        raise HTTPException(status_code=400, detail="Skala foto harus 2, 3, atau 4.")
+    if payload.preset not in ("hd_sharp", "vivid", "denoise"):
+        raise HTTPException(status_code=400, detail="Preset harus hd_sharp, vivid, atau denoise.")
+    fmt = payload.output_format.lower()
+    if fmt not in ("png", "jpg"):
+        raise HTTPException(status_code=400, detail="Format output harus png atau jpg.")
+
+    session = _pop_completed_upload(payload.upload_id)
+    temp_dir = Path(session["temp_dir"])  # type: ignore[arg-type]
+    input_path = Path(session["file_path"])  # type: ignore[arg-type]
+    stem = str(session["stem"])
+    download_name = sanitize_filename(f"{stem}_HD_{payload.scale}x.{fmt}", fallback=f"foto_HD.{fmt}")
+    output_path = temp_dir / download_name
+    media_type = "image/jpeg" if fmt == "jpg" else "image/png"
+
+    rec = job_manager.create_job(
+        media_type="photo",
+        filename=download_name,
+        content_type=media_type,
+        temp_dir=temp_dir,
+    )
+
+    async def _run_photo_enhance() -> None:
+        try:
+            _, out_w, out_h = await asyncio.to_thread(
+                enhance_service.enhance_photo,
+                input_path,
+                output_path,
+                payload.scale,
+                payload.preset,
+                fmt,
+            )
+            job_manager.mark_done(
+                rec.job_id,
+                file_path=output_path,
+                dimensions=f"{out_w}x{out_h}",
+            )
+        except Exception as exc:
+            job_manager.mark_error(rec.job_id, f"Gagal memproses foto HD: {exc}")
+
+    _spawn_job_task(_run_photo_enhance())
+    return JSONResponse(
+        status_code=202,
+        content={"job_id": rec.job_id, "media_type": rec.media_type},
     )
 
 

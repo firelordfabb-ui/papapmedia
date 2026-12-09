@@ -824,11 +824,29 @@ async function analyzeCurrentUrl(url, dirPath = "") {
   }
 }
 
+const MOBILE_FILE_SNAPSHOT_MAX_BYTES = 45 * 1024 * 1024;
+
+function snapshotFileIfSmall(file) {
+  if (file && file.size > 0 && file.size <= MOBILE_FILE_SNAPSHOT_MAX_BYTES) {
+    file._snapshotPromise = file
+      .arrayBuffer()
+      .then(
+        (buf) =>
+          new File([buf], file.name || "media", {
+            type: file.type || "",
+            lastModified: file.lastModified || Date.now(),
+          })
+      )
+      .catch(() => file);
+  }
+  return file;
+}
+
 // Shared upload zone & segmented button binding
 function bindUploadZone(dropZoneEl, inputEl, onSelect) {
   inputEl.addEventListener("change", () => {
     const file = inputEl.files && inputEl.files[0];
-    onSelect(file || null);
+    onSelect(file ? snapshotFileIfSmall(file) : null);
   });
   dropZoneEl.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -841,7 +859,7 @@ function bindUploadZone(dropZoneEl, inputEl, onSelect) {
     e.preventDefault();
     dropZoneEl.classList.remove("drag-over");
     const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    if (file) onSelect(file);
+    if (file) onSelect(snapshotFileIfSmall(file));
   });
 }
 
@@ -907,7 +925,11 @@ function sleepMs(ms) {
 }
 
 async function uploadFileInChunks(file, kind, onProgress) {
-  if (!file || !file.size) {
+  let safeFile = file;
+  if (file && file._snapshotPromise) {
+    safeFile = await file._snapshotPromise;
+  }
+  if (!safeFile || !safeFile.size) {
     throw new Error("File kosong atau tidak terbaca dari penyimpanan HP.");
   }
 
@@ -915,9 +937,9 @@ async function uploadFileInChunks(file, kind, onProgress) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      filename: file.name || "media",
-      total_size: file.size,
-      content_type: file.type || "",
+      filename: safeFile.name || "media",
+      total_size: safeFile.size,
+      content_type: safeFile.type || "",
       kind,
     }),
   });
@@ -935,9 +957,16 @@ async function uploadFileInChunks(file, kind, onProgress) {
   let offset = 0;
   let index = 0;
 
-  while (offset < file.size) {
-    const end = Math.min(offset + chunkSize, file.size);
-    const buffer = await file.slice(offset, end).arrayBuffer();
+  while (offset < safeFile.size) {
+    const end = Math.min(offset + chunkSize, safeFile.size);
+    let buffer;
+    try {
+      buffer = await safeFile.slice(offset, end).arrayBuffer();
+    } catch (_) {
+      throw new Error(
+        "Izin baca file dari galeri HP kedaluwarsa. Pilih ulang file-nya lalu langsung tekan tombol proses."
+      );
+    }
 
     let lastErr = null;
     for (let attempt = 1; attempt <= 4; attempt += 1) {
@@ -983,7 +1012,7 @@ async function uploadFileInChunks(file, kind, onProgress) {
     offset = end;
     index += 1;
     if (typeof onProgress === "function") {
-      onProgress(Math.min(100, Math.round((end / file.size) * 100)));
+      onProgress(Math.min(100, Math.round((end / safeFile.size) * 100)));
     }
   }
 
@@ -1160,38 +1189,33 @@ enhancePhotoForm.addEventListener("submit", async (e) => {
   enhancePhotoSubmitBtn.disabled = true;
   spinner.classList.remove("hidden");
   label.textContent = "Memproses Foto...";
-  enhancePhotoStatusText.textContent = `Meningkatkan skala ${state.photoScale}x...`;
+  enhancePhotoStatusText.textContent = "Mengunggah 0%...";
 
   try {
-    const fd = new FormData();
-    fd.append("file", state.photoFile);
-    fd.append("scale", state.photoScale);
-    fd.append("preset", state.photoPreset);
-    fd.append("output_format", state.photoFormat);
+    const uploadId = await uploadFileInChunks(state.photoFile, "photo", (pct) => {
+      enhancePhotoStatusText.textContent =
+        pct < 100
+          ? `Mengunggah ${pct}%...`
+          : `Meningkatkan skala ${state.photoScale}x di server...`;
+    });
 
-    const res = await fetch("/api/enhance-photo", { method: "POST", body: fd });
-    if (!res.ok) {
-      let detail = "Gagal memproses foto HD.";
-      try {
-        detail = (await res.json()).detail || detail;
-      } catch (_) {}
-      throw new Error(detail);
-    }
+    const startedJob = await startJobFromUpload("/api/jobs/enhance-photo/from-upload", {
+      upload_id: uploadId,
+      scale: Number(state.photoScale),
+      preset: state.photoPreset,
+      output_format: state.photoFormat,
+    });
 
-    const filename = parseFilenameFromHeader(
-      res.headers.get("Content-Disposition"),
-      `foto_HD_${state.photoScale}x.${state.photoFormat}`
-    );
-    const dims = res.headers.get("X-Output-Dimensions") || `${state.photoScale}x`;
-    const blob = await res.blob();
-    const objectUrl = URL.createObjectURL(blob);
-    state.photoObjectUrl = objectUrl;
+    const jobResult = await pollJobUntilDone(startedJob.job_id, (secs) => {
+      enhancePhotoStatusText.textContent = `Meningkatkan foto ${state.photoScale}x (${secs} detik)...`;
+    });
 
-    enhancePhotoResultName.textContent = filename;
-    enhancePhotoResultMeta.textContent = `Dimensi ${dims} • Ukuran hasil: ${formatBytesClient(blob.size)}`;
-    enhancePhotoDownloadBtn.href = objectUrl;
-    enhancePhotoDownloadBtn.download = filename;
-    enhancePhotoResultImg.src = objectUrl;
+    enhancePhotoResultName.textContent = jobResult.filename;
+    const dimText = jobResult.dimensions || `${state.photoScale}x`;
+    enhancePhotoResultMeta.textContent = `Dimensi ${dimText} • Ukuran hasil: ${formatBytesClient(jobResult.file_size)}`;
+    enhancePhotoDownloadBtn.href = jobResult.download_url;
+    enhancePhotoDownloadBtn.download = jobResult.filename;
+    enhancePhotoResultImg.src = jobResult.preview_url;
     enhancePhotoResultCard.classList.remove("hidden");
     enhancePhotoStatusText.textContent = "Selesai diproses.";
   } catch (err) {

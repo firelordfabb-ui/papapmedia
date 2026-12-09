@@ -23,7 +23,7 @@ PRESET_FILTERS: dict[str, str] = {
     "denoise": "hqdn3d=4:3:0:0,unsharp=3:3:0.5",
 }
 
-MAX_PHOTO_DIMENSION = 8192
+MAX_PHOTO_DIMENSION = int(os.getenv("MAX_PHOTO_DIMENSION", "4096"))
 _FFMPEG_THREADS = os.getenv("FFMPEG_THREADS", "1")
 
 SOCIAL_VIDEO_SPECS: dict[str, dict[str, Any]] = {
